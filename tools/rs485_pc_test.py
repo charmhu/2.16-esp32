@@ -185,7 +185,10 @@ def cmd_auto(bus: Bus, args) -> int:
 
 
 def cmd_monitor(bus: Bus, args) -> int:
+    logf = open(args.log, "a", encoding="utf-8") if args.log else None
     print(f"开始轮询 Coil 00001（每 {args.interval:.2f} s），触摸屏幕或另开终端发 on/off 都会在这里显示，Ctrl+C 退出。")
+    if logf:
+        print(f"状态变化会追加写入 {args.log}")
     last = None
     errors = 0
     try:
@@ -194,6 +197,9 @@ def cmd_monitor(bus: Bus, args) -> int:
                 state = bus.read_coil()
                 if state != last:
                     print(f"[{time.strftime('%H:%M:%S')}] 开关状态 = {text(state)}")
+                    if logf:
+                        logf.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} Coil 00001 = {text(state)}\n")
+                        logf.flush()
                     last = state
                 errors = 0
             except BusError as e:
@@ -203,6 +209,9 @@ def cmd_monitor(bus: Bus, args) -> int:
             time.sleep(args.interval)
     except KeyboardInterrupt:
         return 0
+    finally:
+        if logf:
+            logf.close()
 
 
 def main() -> int:
@@ -211,6 +220,7 @@ def main() -> int:
     ap.add_argument("--addr", type=int, default=1, help="从站地址，与屏幕显示一致，默认 1")
     ap.add_argument("--baud", type=int, default=9600, help="波特率，须与固件一致，默认 9600")
     ap.add_argument("--interval", type=float, default=0.2, help="monitor 轮询间隔秒，默认 0.2")
+    ap.add_argument("--log", help="monitor 模式下把状态变化追加写入该文件")
     ap.add_argument("--touch-timeout", type=float, default=30, help="auto 中等待触摸的秒数，默认 30")
     ap.add_argument("command", choices=["read", "on", "off", "monitor", "auto"])
     args = ap.parse_args()
