@@ -1,0 +1,14 @@
+## ESP-IDF 组件依赖
+## 说明：这里 pin 了与代码对应的版本；若 idf.py 提示可升级，先别升，
+##       升级后 esp_lcd_touch 的 API 可能从 get_data() 变回 get_coordinates()。
+dependencies:
+  idf: ">=5.4"
+
+  # CO5300：480x480 AMOLED，QSPI 接口（与微雪 2.16 板同一颗屏 IC）
+  espressif/esp_lcd_co5300: "^2.2.0"
+
+  # CST9220：屏内触摸，I2C，1.8V 逻辑（板上已用电平转换）
+  espressif/esp_lcd_touch_cst9220: "^0.1.2"
+
+  # LVGL v9
+  lvgl/lvgl: "9.*"

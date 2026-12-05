@@ -1,0 +1,12 @@
+# ESP-IDF 编译输出（可随时重新生成）
+build/
+
+# 组件管理器自动下载的依赖，由 main/idf_component.yml + dependencies.lock 还原
+managed_components/
+
+# 本机 IDE 配置（含本地路径）
+.vscode/settings.json
+
+# 其他
+sdkconfig.old
+*.swp
