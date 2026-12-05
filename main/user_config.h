@@ -18,6 +18,7 @@
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
+#include "driver/uart.h"
 
 /* =====================================================================
  * 0. 板卡标识
@@ -140,6 +141,33 @@
 #define BSP_PIN_I2C_SDA     GPIO_NUM_15
 #define BSP_PIN_TP_INT      GPIO_NUM_11
 #define BSP_PIN_TP_RST      GPIO_NUM_40
+
+/* RS485：原理图 MCU 网络映射为 TX=IO17、RX=IO18、DE=IO21。 */
+#define BSP_RS485_UART       UART_NUM_2
+#define BSP_PIN_RS485_TX     GPIO_NUM_17
+#define BSP_PIN_RS485_RX     GPIO_NUM_18
+#define BSP_PIN_RS485_DE     GPIO_NUM_21
+#define BSP_RS485_BAUDRATE   9600
+#define BSP_RS485_RX_BUF_SIZE 256
+#define BSP_RS485_TX_BUF_SIZE 256
+
+/* RS485 发送探针（仅诊断用）
+ * 1 = 主循环之外每隔 2 ms 在总线上主动发一个 0x55 字节。
+ * 判据：电脑端连 0x55 都收不到 → TX 链路或接线断；能收到 → 板子发送正常，
+ *       问题在接收方向（U9 的 RO、A/B 极性、共地）。
+ * 正式使用必须改回 0，否则会持续占用总线。 */
+#define APP_RS485_TX_PROBE   0
+
+/* RS485 接收探针（仅诊断用）
+ * 1 = UART 退出 RS485 半双工模式、DE 不驱动（R35 下拉即接收态），
+ *     收到任何字节都按 HEX 打印，不做 Modbus 解析。
+ * 判据：电脑发数据后板子日志出现 "RX probe" → 接收链路（U9 的 RO → IO18）正常；
+ *       仍无输出 → U9 未贴片/无供电/RO 断路。
+ * 与 TX 探针互斥，诊断时同时只开一个。 */
+#define APP_RS485_RX_PROBE   0
+
+/* DIP1~5 对应 TCA9538 P0~P4；全 OFF 得到非法 Modbus 地址 0，按地址 1 启动。 */
+#define BSP_MODBUS_DEFAULT_ADDRESS 1
 /* 400 kHz 在飞线 + PCA9306 电平转换链路上余量不足，容易出现偶发 NACK，
  * 表现就是"触摸时灵时不灵"。100 kHz 对触摸足够快，先保证稳定。 */
 #define BSP_I2C_HZ          (100 * 1000)
@@ -222,5 +250,4 @@
  * 8. 应用行为
  * ===================================================================== */
 #define APP_RUN_SELFTEST    1       /* 1 = 上电先跑纯色/灰阶/栅格自检，再进 LVGL */
-#define APP_LVGL_DEMO       1       /* 1 = lv_demo_widgets */
 #define APP_I2C_SCAN        1       /* 1 = 上电扫 I2C 总线（诊断 CST9220 / TCA9538） */

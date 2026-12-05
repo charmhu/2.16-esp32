@@ -1,0 +1,17 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "esp_err.h"
+
+esp_err_t modbus_slave_init(void);
+uint8_t modbus_slave_get_address(void);
+void modbus_slave_update_dip_address(uint8_t dip);
+bool modbus_slave_get_coil0(void);
+void modbus_slave_set_coil0(bool value);
+
+/* 收到一帧原始数据时的回调（在 Modbus 接收任务里调用，长度可能不足 8 字节）。
+ * 用于把总线上收到的字节直接显示到屏幕。回调内不要做耗时操作。 */
+typedef void (*modbus_rx_cb_t)(const uint8_t *data, size_t len);
+void modbus_slave_set_rx_callback(modbus_rx_cb_t cb);

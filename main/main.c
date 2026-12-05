@@ -8,8 +8,8 @@
  *   3. 屏初始化（QSPI + 复位 t3/t4 + init + t6 + 显示开）
  *   4. 硬件自检：纯色 / 灰阶 / 四角
  *   5. LVGL（局部刷新）+ 触摸注册
- *   6. lv_demo_widgets
- *   7. 后台心跳 + 拨码轮询
+ *   6. RS485 Modbus 控制界面
+ *   7. 后台心跳 + 开关状态同步 + 拨码轮询
  */
 #include <stdbool.h>
 #include <stdint.h>
@@ -25,15 +25,112 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
-#include "lv_demos.h"
 
 #include "bsp_i2c.h"
 #include "bsp_lcd.h"
 #include "bsp_touch.h"
+#include "modbus_slave.h"
 #include "selftest.h"
 #include "user_config.h"
 
 static const char *TAG = "app";
+static lv_obj_t *s_switch;
+static lv_obj_t *s_state_label;
+static lv_obj_t *s_address_label;
+#if APP_RS485_RX_PROBE
+static lv_obj_t *s_rx_label;
+#endif
+static bool s_ui_switch_state;
+
+static void update_switch_ui(bool value)
+{
+    s_ui_switch_state = value;
+    if (value) {
+        lv_obj_add_state(s_switch, LV_STATE_CHECKED);
+        lv_label_set_text(s_state_label, "ON");
+        lv_obj_set_style_text_color(s_state_label, lv_color_hex(0x35D07F), 0);
+    } else {
+        lv_obj_remove_state(s_switch, LV_STATE_CHECKED);
+        lv_label_set_text(s_state_label, "OFF");
+        lv_obj_set_style_text_color(s_state_label, lv_color_hex(0xF5A623), 0);
+    }
+}
+
+static void switch_event_cb(lv_event_t *event)
+{
+    lv_obj_t *target = lv_event_get_target(event);
+    bool value = lv_obj_has_state(target, LV_STATE_CHECKED);
+    modbus_slave_set_coil0(value);
+    update_switch_ui(value);
+}
+
+static void create_rs485_ui(void)
+{
+    lv_obj_t *screen = lv_screen_active();
+    lv_obj_clean(screen);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x101827), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
+
+    lv_obj_t *title = lv_label_create(screen);
+    lv_label_set_text(title, "RS485  MODBUS RTU");
+    lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 38);
+
+    s_address_label = lv_label_create(screen);
+    lv_label_set_text_fmt(s_address_label, "SLAVE ADDRESS: %u", modbus_slave_get_address());
+    lv_obj_set_style_text_color(s_address_label, lv_color_hex(0xA8B3C7), 0);
+    lv_obj_align(s_address_label, LV_ALIGN_TOP_MID, 0, 78);
+
+    s_state_label = lv_label_create(screen);
+    lv_obj_set_style_text_font(s_state_label, &lv_font_montserrat_24, 0);
+    lv_obj_align(s_state_label, LV_ALIGN_CENTER, 0, -55);
+
+    s_switch = lv_switch_create(screen);
+    lv_obj_set_size(s_switch, 118, 62);
+    lv_obj_align(s_switch, LV_ALIGN_CENTER, 0, 25);
+    s_ui_switch_state = modbus_slave_get_coil0();
+    if (s_ui_switch_state) {
+        lv_obj_add_state(s_switch, LV_STATE_CHECKED);
+    }
+    lv_obj_add_event_cb(s_switch, switch_event_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    update_switch_ui(s_ui_switch_state);
+
+    lv_obj_t *hint = lv_label_create(screen);
+    lv_label_set_text(hint, "Touch to toggle  |  Coil 00001");
+    lv_obj_set_style_text_color(hint, lv_color_hex(0xA8B3C7), 0);
+    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -42);
+
+#if APP_RS485_RX_PROBE
+    /* 485 接收显示区：把电脑发来的原始字节按 HEX 显示在这里（调试用） */
+    s_rx_label = lv_label_create(screen);
+    lv_label_set_text(s_rx_label, "RX: --");
+    lv_obj_set_style_text_color(s_rx_label, lv_color_hex(0x35D07F), 0);
+    lv_obj_set_style_text_align(s_rx_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(s_rx_label, 430);
+    lv_label_set_long_mode(s_rx_label, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_rx_label, LV_ALIGN_BOTTOM_MID, 0, -92);
+#endif
+}
+
+#if APP_RS485_RX_PROBE
+/* 485 收到数据后刷新屏幕（在 Modbus 接收任务上下文里被调用） */
+static void rs485_rx_display_cb(const uint8_t *data, size_t len)
+{
+    char hex[3 * 16 + 8];
+    size_t shown = len > 16 ? 16 : len;
+    size_t pos = 0;
+
+    for (size_t i = 0; i < shown; i++) {
+        pos += (size_t)snprintf(hex + pos, sizeof(hex) - pos, "%02X ", data[i]);
+    }
+    hex[pos] = '\0';
+
+    if (s_rx_label && bsp_lcd_lvgl_lock(-1)) {
+        lv_label_set_text_fmt(s_rx_label, "RX %u B\n%s", (unsigned)len, hex);
+        bsp_lcd_lvgl_unlock();
+    }
+}
+#endif
 
 /* ---------------------------------------------------------------------
  * 轻量飞行记录仪：把"跑到哪一步"存进 RTC 内存，panic/brownout 复位后仍保留。
@@ -48,14 +145,14 @@ typedef enum {
     STAGE_SELFTEST,
     STAGE_LVGL,
     STAGE_TOUCH,
-    STAGE_DEMO,
+    STAGE_UI,
     STAGE_IDLE,
     STAGE_MAX
 } app_stage_t;
 
 static const char *k_stage_name[STAGE_MAX] = {
     "0-上电", "1-I2C", "2-屏初始化", "3-自检",
-    "4-LVGL", "5-触摸", "6-demo", "7-主循环",
+    "4-LVGL", "5-触摸", "6-RS485界面", "7-主循环",
 };
 
 RTC_NOINIT_ATTR static uint32_t s_magic;
@@ -160,6 +257,7 @@ void app_main(void)
     ESP_ERROR_CHECK(bsp_i2c_init());
     bsp_i2c_scan();
     bsp_exp_report();
+    ESP_ERROR_CHECK(modbus_slave_init());
 
     /* ---------- 2. 屏 ---------- */
     stage_set(STAGE_LCD);
@@ -195,26 +293,35 @@ void app_main(void)
         ESP_LOGW(TAG, "触摸初始化失败（不影响显示，继续）");
     }
 
-    /* ---------- 6. demo ---------- */
-    stage_set(STAGE_DEMO);
-#if APP_LVGL_DEMO
+    /* ---------- 6. RS485 控制界面 ---------- */
+    stage_set(STAGE_UI);
     if (bsp_lcd_lvgl_lock(-1)) {
-        lv_demo_widgets();
-        /* 强制整屏重画一次，保证 GRAM 里没有上一阶段残留的像素 */
-        lv_obj_invalidate(lv_screen_active());
+        create_rs485_ui();
         bsp_lcd_lvgl_unlock();
     }
-    ESP_LOGI(TAG, "lv_demo_widgets 已加载：可直接触摸交互，右上角显示 FPS/CPU");
+#if APP_RS485_RX_PROBE
+    modbus_slave_set_rx_callback(rs485_rx_display_cb);
 #endif
+    ESP_LOGI(TAG, "RS485 测试界面已加载：触摸开关可改变 Modbus Coil 00001");
 
     /* ---------- 7. 主循环 ---------- */
     stage_set(STAGE_IDLE);
     uint8_t  last_raw = 0;
     bool     has_last = false;
     int64_t  next_hb  = esp_timer_get_time() + 1000000;
+    bool     last_switch_state = modbus_slave_get_coil0();
 
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(200));
+
+        bool switch_state = modbus_slave_get_coil0();
+        if (switch_state != last_switch_state) {
+            last_switch_state = switch_state;
+            if (bsp_lcd_lvgl_lock(-1)) {
+                update_switch_ui(switch_state);
+                bsp_lcd_lvgl_unlock();
+            }
+        }
 
         if (esp_timer_get_time() >= next_hb) {
             next_hb = esp_timer_get_time() + 1000000;
@@ -229,7 +336,13 @@ void app_main(void)
             if (bsp_exp_read(&raw) == ESP_OK && (!has_last || raw != last_raw)) {
                 last_raw = raw;
                 has_last = true;
+                modbus_slave_update_dip_address(raw);
                 bsp_exp_report();
+                if (bsp_lcd_lvgl_lock(-1)) {
+                    lv_label_set_text_fmt(s_address_label, "SLAVE ADDRESS: %u",
+                                          modbus_slave_get_address());
+                    bsp_lcd_lvgl_unlock();
+                }
             }
         }
 #endif

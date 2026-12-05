@@ -5,6 +5,7 @@ idf_component_register(
         "bsp_lcd.c"
         "bsp_touch.c"
         "selftest.c"
+        "modbus_slave.c"
     INCLUDE_DIRS "."
 )
 

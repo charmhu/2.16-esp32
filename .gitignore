@@ -10,3 +10,5 @@ managed_components/
 # 其他
 sdkconfig.old
 *.swp
+.cache/
+__pycache__/
