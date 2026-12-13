@@ -7,7 +7,11 @@
 
 esp_err_t modbus_slave_init(void);
 uint8_t modbus_slave_get_address(void);
-void modbus_slave_update_dip_address(uint8_t dip);
+
+/** 设置从站地址（1~247），写入 NVS 掉电保存，并立即对后续收发生效。
+ * 屏幕 UI 只允许 1~9，函数本身接受完整 Modbus 合法范围。返回 ESP_ERR_INVALID_ARG 表示地址非法。 */
+esp_err_t modbus_slave_set_address(uint8_t addr);
+
 bool modbus_slave_get_coil0(void);
 void modbus_slave_set_coil0(bool value);
 

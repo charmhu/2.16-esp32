@@ -5,11 +5,12 @@
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
 
-#include "bsp_i2c.h"
 #include "modbus_slave.h"
 #include "user_config.h"
 
@@ -17,6 +18,10 @@
 #define MODBUS_RTU_EXCEPTION_ILLEGAL_FUNCTION 0x01
 #define MODBUS_RTU_EXCEPTION_ILLEGAL_ADDRESS  0x02
 #define MODBUS_RTU_EXCEPTION_ILLEGAL_VALUE    0x03
+
+/* 从站地址掉电保存：NVS 分区里的 "modbus" 命名空间 / "slave_addr" 键 */
+#define NVS_NAMESPACE        "modbus"
+#define NVS_KEY_SLAVE_ADDR   "slave_addr"
 
 static const char *TAG = "modbus";
 static QueueHandle_t s_uart_queue;
@@ -66,24 +71,64 @@ uint8_t modbus_slave_get_address(void)
     return address;
 }
 
-void modbus_slave_update_dip_address(uint8_t dip)
+static esp_err_t nvs_load_slave_address(uint8_t *out)
 {
-    uint8_t address = dip & 0x1Fu;
-    if (address == 0) {
-        address = BSP_MODBUS_DEFAULT_ADDRESS;
-        ESP_LOGW(TAG, "TCA9538 DIP address is 0 (reserved for broadcast); using address %u",
-                 BSP_MODBUS_DEFAULT_ADDRESS);
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    int32_t stored = 0;
+    err = nvs_get_i32(handle, NVS_KEY_SLAVE_ADDR, &stored);
+    nvs_close(handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (stored < 1 || stored > 247) {
+        return ESP_ERR_INVALID_STATE;   /* NVS 里的值非法，按"没存过"处理 */
+    }
+    *out = (uint8_t)stored;
+    return ESP_OK;
+}
+
+static esp_err_t nvs_save_slave_address(uint8_t addr)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_i32(handle, NVS_KEY_SLAVE_ADDR, (int32_t)addr);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+esp_err_t modbus_slave_set_address(uint8_t addr)
+{
+    if (addr < 1 || addr > 247) {
+        ESP_LOGE(TAG, "Reject invalid slave address %u (valid range 1..247)", addr);
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* 先写 NVS（掉电保存），成功后再改内存里的生效地址 —— 保证"保存失败时行为不变"。 */
+    esp_err_t err = nvs_save_slave_address(addr);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Save slave address %u to NVS failed: %s", addr, esp_err_to_name(err));
+        return err;
     }
 
     uint8_t previous;
     portENTER_CRITICAL(&s_state_mux);
     previous = s_slave_address;
-    s_slave_address = address;
+    s_slave_address = addr;
     portEXIT_CRITICAL(&s_state_mux);
 
-    if (previous != address) {
-        ESP_LOGI(TAG, "Modbus station address changed: %u -> %u", previous, address);
-    }
+    ESP_LOGI(TAG, "Slave address saved and applied: %u -> %u (persists across reboot)",
+             previous, addr);
+    return ESP_OK;
 }
 
 bool modbus_slave_get_coil0(void)
@@ -285,14 +330,28 @@ static void rs485_tx_probe_task(void *arg)
 
 esp_err_t modbus_slave_init(void)
 {
-    uint8_t dip = 0;
-    esp_err_t err = bsp_exp_read(&dip);
-    if (err == ESP_OK) {
-        modbus_slave_update_dip_address(dip);
-    } else {
-        ESP_LOGE(TAG, "Cannot read TCA9538 address DIP (%s); using fallback address %u",
+    /* 从站地址来源：NVS 掉电保存（由屏幕软件设置）。
+     * 首次烧录 / NVS 为空 / 值非法时，回退到默认地址 1。 */
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_LOGW(TAG, "NVS needs erase (%s); erasing and re-initializing", esp_err_to_name(err));
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nvs_flash_init failed: %s; using default address %u",
                  esp_err_to_name(err), BSP_MODBUS_DEFAULT_ADDRESS);
-        modbus_slave_update_dip_address(0);
+        s_slave_address = BSP_MODBUS_DEFAULT_ADDRESS;
+    } else {
+        uint8_t stored = BSP_MODBUS_DEFAULT_ADDRESS;
+        if (nvs_load_slave_address(&stored) == ESP_OK) {
+            s_slave_address = stored;
+            ESP_LOGI(TAG, "Loaded slave address %u from NVS", stored);
+        } else {
+            s_slave_address = BSP_MODBUS_DEFAULT_ADDRESS;
+            ESP_LOGW(TAG, "No valid slave address in NVS; using default %u",
+                     BSP_MODBUS_DEFAULT_ADDRESS);
+        }
     }
 
     const uart_config_t uart_config = {

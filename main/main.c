@@ -42,6 +42,15 @@ static lv_obj_t *s_rx_label;
 #endif
 static bool s_ui_switch_state;
 
+/* 软件设置从站地址（1~9）的 UI 状态 */
+static lv_obj_t *s_pending_label;   /* "已选: N" */
+static lv_obj_t *s_save_status;      /* 保存结果提示 */
+static lv_obj_t *s_sel_btn;          /* 当前高亮的数字按钮 */
+static uint8_t   s_pending_addr;     /* 已选但未保存的地址 */
+
+#define DIGIT_BTN_COLOR  0x1E293B     /* 数字键默认底色 */
+#define DIGIT_SEL_COLOR  0x2563EB     /* 选中高亮色 */
+
 static void update_switch_ui(bool value)
 {
     s_ui_switch_state = value;
@@ -64,6 +73,40 @@ static void switch_event_cb(lv_event_t *event)
     update_switch_ui(value);
 }
 
+/* 点了 1~9 某个数字键：更新"已选"高亮和待保存地址（还没写 NVS） */
+static void digit_event_cb(lv_event_t *event)
+{
+    lv_obj_t *btn = lv_event_get_target(event);
+    uint8_t d = (uint8_t)(intptr_t)lv_event_get_user_data(event);
+    if (d < 1 || d > 9) {
+        return;
+    }
+
+    if (s_sel_btn) {
+        lv_obj_set_style_bg_color(s_sel_btn, lv_color_hex(DIGIT_BTN_COLOR), 0);
+    }
+    s_sel_btn = btn;
+    lv_obj_set_style_bg_color(btn, lv_color_hex(DIGIT_SEL_COLOR), 0);
+    s_pending_addr = d;
+    lv_label_set_text_fmt(s_pending_label, "已选: %u   点「保存」生效", d);
+    lv_label_set_text(s_save_status, "");   /* 清掉上一次的保存结果 */
+}
+
+/* 点「保存」：把已选地址写入 NVS 并即时生效（后续收发立即用新地址） */
+static void save_event_cb(lv_event_t *event)
+{
+    (void)event;
+    esp_err_t err = modbus_slave_set_address(s_pending_addr);
+    if (err == ESP_OK) {
+        lv_label_set_text_fmt(s_address_label, "SLAVE ADDRESS: %u", s_pending_addr);
+        lv_label_set_text(s_save_status, "已保存，掉电不丢失");
+        lv_obj_set_style_text_color(s_save_status, lv_color_hex(0x35D07F), 0);
+    } else {
+        lv_label_set_text_fmt(s_save_status, "保存失败: %s", esp_err_to_name(err));
+        lv_obj_set_style_text_color(s_save_status, lv_color_hex(0xEF4444), 0);
+    }
+}
+
 static void create_rs485_ui(void)
 {
     lv_obj_t *screen = lv_screen_active();
@@ -71,23 +114,65 @@ static void create_rs485_ui(void)
     lv_obj_set_style_bg_color(screen, lv_color_hex(0x101827), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, LV_PART_MAIN);
 
+    /* 标题 + 当前生效地址（来自 NVS，掉电不丢） */
     lv_obj_t *title = lv_label_create(screen);
     lv_label_set_text(title, "RS485  MODBUS RTU");
     lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 38);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
 
     s_address_label = lv_label_create(screen);
     lv_label_set_text_fmt(s_address_label, "SLAVE ADDRESS: %u", modbus_slave_get_address());
     lv_obj_set_style_text_color(s_address_label, lv_color_hex(0xA8B3C7), 0);
-    lv_obj_align(s_address_label, LV_ALIGN_TOP_MID, 0, 78);
+    lv_obj_align(s_address_label, LV_ALIGN_TOP_MID, 0, 56);
 
+    /* ---- 左侧：1~9 数字小键盘（点选后再点「保存」才写入 NVS） ---- */
+    lv_obj_t *cap = lv_label_create(screen);
+    lv_label_set_text(cap, "从站地址 (1~9):");
+    lv_obj_set_style_text_color(cap, lv_color_hex(0xA8B3C7), 0);
+    lv_obj_align(cap, LV_ALIGN_TOP_LEFT, 30, 92);
+
+    s_pending_addr = modbus_slave_get_address();
+    if (s_pending_addr < 1 || s_pending_addr > 9) {
+        s_pending_addr = 1;   /* 当前地址超出 1~9 时，默认高亮 1 */
+    }
+    s_sel_btn = NULL;
+    const lv_coord_t btn_size = 52;
+    const lv_coord_t gap = 10;
+    const lv_coord_t kp_x0 = 30;
+    const lv_coord_t kp_y0 = 120;
+    for (uint8_t d = 1; d <= 9; d++) {
+        uint8_t idx = d - 1;
+        lv_coord_t col = idx % 3;
+        lv_coord_t row = idx / 3;
+        lv_coord_t x = kp_x0 + col * (btn_size + gap);
+        lv_coord_t y = kp_y0 + row * (btn_size + gap);
+
+        lv_obj_t *btn = lv_button_create(screen);
+        lv_obj_set_size(btn, btn_size, btn_size);
+        lv_obj_set_style_bg_color(btn, lv_color_hex(DIGIT_BTN_COLOR), 0);
+        lv_obj_set_style_radius(btn, 10, 0);
+        lv_obj_align(btn, LV_ALIGN_TOP_LEFT, x, y);
+        lv_obj_add_event_cb(btn, digit_event_cb, LV_EVENT_CLICKED, (void *)(intptr_t)d);
+
+        lv_obj_t *lbl = lv_label_create(btn);
+        lv_label_set_text_fmt(lbl, "%u", d);
+        lv_obj_set_style_text_font(lbl, &lv_font_montserrat_24, 0);
+        lv_obj_center(lbl);
+
+        if (d == s_pending_addr) {
+            s_sel_btn = btn;
+            lv_obj_set_style_bg_color(btn, lv_color_hex(DIGIT_SEL_COLOR), 0);
+        }
+    }
+
+    /* ---- 右侧：Coil 00001 触摸开关（保留原有功能） ---- */
     s_state_label = lv_label_create(screen);
     lv_obj_set_style_text_font(s_state_label, &lv_font_montserrat_24, 0);
-    lv_obj_align(s_state_label, LV_ALIGN_CENTER, 0, -55);
+    lv_obj_align(s_state_label, LV_ALIGN_TOP_LEFT, 312, 130);
 
     s_switch = lv_switch_create(screen);
     lv_obj_set_size(s_switch, 118, 62);
-    lv_obj_align(s_switch, LV_ALIGN_CENTER, 0, 25);
+    lv_obj_align(s_switch, LV_ALIGN_TOP_LEFT, 305, 175);
     s_ui_switch_state = modbus_slave_get_coil0();
     if (s_ui_switch_state) {
         lv_obj_add_state(s_switch, LV_STATE_CHECKED);
@@ -96,9 +181,32 @@ static void create_rs485_ui(void)
     update_switch_ui(s_ui_switch_state);
 
     lv_obj_t *hint = lv_label_create(screen);
-    lv_label_set_text(hint, "Touch to toggle  |  Coil 00001");
+    lv_label_set_text(hint, "Touch to toggle\nCoil 00001");
     lv_obj_set_style_text_color(hint, lv_color_hex(0xA8B3C7), 0);
-    lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -42);
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_width(hint, 150);
+    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    lv_obj_align(hint, LV_ALIGN_TOP_LEFT, 290, 255);
+
+    /* ---- 底部：已选 / 保存 / 保存结果 ---- */
+    s_pending_label = lv_label_create(screen);
+    lv_label_set_text_fmt(s_pending_label, "已选: %u   点「保存」生效", s_pending_addr);
+    lv_obj_set_style_text_color(s_pending_label, lv_color_hex(0x35D07F), 0);
+    lv_obj_align(s_pending_label, LV_ALIGN_TOP_MID, 0, 316);
+
+    lv_obj_t *save = lv_button_create(screen);
+    lv_obj_set_size(save, 130, 42);
+    lv_obj_set_style_radius(save, 10, 0);
+    lv_obj_align(save, LV_ALIGN_TOP_MID, 0, 346);
+    lv_obj_add_event_cb(save, save_event_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *save_lbl = lv_label_create(save);
+    lv_label_set_text(save_lbl, "保 存");
+    lv_obj_center(save_lbl);
+
+    s_save_status = lv_label_create(screen);
+    lv_label_set_text(s_save_status, "");
+    lv_obj_set_style_text_color(s_save_status, lv_color_hex(0x35D07F), 0);
+    lv_obj_align(s_save_status, LV_ALIGN_TOP_MID, 0, 398);
 
 #if APP_RS485_RX_PROBE
     /* 485 接收显示区：把电脑发来的原始字节按 HEX 显示在这里（调试用） */
@@ -108,7 +216,7 @@ static void create_rs485_ui(void)
     lv_obj_set_style_text_align(s_rx_label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(s_rx_label, 430);
     lv_label_set_long_mode(s_rx_label, LV_LABEL_LONG_WRAP);
-    lv_obj_align(s_rx_label, LV_ALIGN_BOTTOM_MID, 0, -92);
+    lv_obj_align(s_rx_label, LV_ALIGN_TOP_MID, 0, 432);
 #endif
 }
 
@@ -306,8 +414,6 @@ void app_main(void)
 
     /* ---------- 7. 主循环 ---------- */
     stage_set(STAGE_IDLE);
-    uint8_t  last_raw = 0;
-    bool     has_last = false;
     int64_t  next_hb  = esp_timer_get_time() + 1000000;
     bool     last_switch_state = modbus_slave_get_coil0();
 
@@ -328,23 +434,7 @@ void app_main(void)
             heartbeat();
         }
 
-#if APP_DIP_MONITOR_MS > 0
-        static int64_t next_dip = 0;
-        if (esp_timer_get_time() >= next_dip) {
-            next_dip = esp_timer_get_time() + (int64_t)APP_DIP_MONITOR_MS * 1000;
-            uint8_t raw = 0;
-            if (bsp_exp_read(&raw) == ESP_OK && (!has_last || raw != last_raw)) {
-                last_raw = raw;
-                has_last = true;
-                modbus_slave_update_dip_address(raw);
-                bsp_exp_report();
-                if (bsp_lcd_lvgl_lock(-1)) {
-                    lv_label_set_text_fmt(s_address_label, "SLAVE ADDRESS: %u",
-                                          modbus_slave_get_address());
-                    bsp_lcd_lvgl_unlock();
-                }
-            }
-        }
-#endif
+        /* 从站地址改由屏幕软件设置并保存到 NVS（见 create_rs485_ui），
+         * 不再轮询拨码。地址变更在 modbus_slave_set_address() 里即时生效。 */
     }
 }
