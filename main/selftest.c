@@ -42,8 +42,9 @@ static bool buf_ensure(void)
     if (s_buf) {
         return true;
     }
-    s_buf = heap_caps_malloc(ST_BUF_PX * sizeof(uint16_t),
-                             MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    /* 自检图案先写到这块缓冲，再由 bsp_lcd_draw_blocking 搬进内部 DMA 缓冲，
+     * 所以本身不必占内部 RAM，放 PSRAM 即可（WiFi 占用后内部 RAM 很紧张）。 */
+    s_buf = heap_caps_malloc(ST_BUF_PX * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
     if (!s_buf) {
         ESP_LOGE(TAG, "自检缓冲申请失败（%u B），跳过自检", (unsigned)(ST_BUF_PX * 2));
         return false;

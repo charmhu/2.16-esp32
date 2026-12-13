@@ -51,6 +51,7 @@ static SemaphoreHandle_t      s_trans_sem = NULL;
 static SemaphoreHandle_t      s_lvgl_mux  = NULL;
 static lv_display_t          *s_disp      = NULL;
 static uint8_t               *s_dma_buf   = NULL;   /* 内部 RAM，SPI DMA 只能读这里 */
+static volatile uint32_t      s_flush_cnt = 0;      /* LVGL flush 次数，用于运行期诊断 */
 
 /* =====================================================================
  * 复位
@@ -182,10 +183,12 @@ esp_err_t bsp_lcd_init(void)
     ESP_RETURN_ON_FALSE(s_trans_sem, ESP_ERR_NO_MEM, TAG, "create sem failed");
 
     /* DMA 缓冲必须在初始化阶段就准备好：自检（bsp_lcd_draw_blocking）跑在 LVGL 之前，
-     * 而 S3 的 SPI DMA 只能读内部 RAM，不能直接读 PSRAM。 */
-    s_dma_buf = heap_caps_malloc(BSP_LCD_BUF_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+     * 而 S3 的 SPI DMA 只能读内部 RAM，不能直接读 PSRAM。
+     * 这里用 BSP_LCD_DMA_BYTES（20 行）而不是整块 80 行：接入 WiFi 后
+     * 内部 RAM 连续块不足以放下 76800 B，会直接导致黑屏。 */
+    s_dma_buf = heap_caps_malloc(BSP_LCD_DMA_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
     ESP_RETURN_ON_FALSE(s_dma_buf, ESP_ERR_NO_MEM, TAG,
-                        "DMA 缓冲申请失败（需 %u B 内部 RAM）", (unsigned)BSP_LCD_BUF_BYTES);
+                        "DMA 缓冲申请失败（需 %u B 内部 RAM）", (unsigned)BSP_LCD_DMA_BYTES);
 
     /* ---------- QSPI 总线 ----------
      * 宏参数顺序：pclk, d0, d1, d2, d3, max_transfer_sz
@@ -309,8 +312,8 @@ void bsp_lcd_set_brightness(uint8_t percent)
 /* =====================================================================
  * 区域发送（自检与 LVGL 共用）
  * ---------------------------------------------------------------------
- * s_dma_buf 只有 BSP_LCD_BUF_LINES 行那么大，而调用方可能一次给出整屏。
- * 所以这里一律按「最多 BSP_LCD_BUF_LINES 行」切段发送，
+ * s_dma_buf 只有 BSP_LCD_DMA_LINES 行那么大，而调用方可能一次给出整屏。
+ * 所以这里一律按「最多 BSP_LCD_DMA_LINES 行」切段发送，
  * **任何尺寸都不会溢出** —— 这是唯一的入口，不要绕开它直接 memcpy。
  * ===================================================================== */
 #if BSP_LCD_WB_ENABLE
@@ -342,10 +345,10 @@ static void lcd_send_region(int x0, int y0, int x1, int y1, const uint8_t *src)
     }
     const size_t stride = (size_t)w * 2u;
 
-    for (int y = y0; y < y1; y += BSP_LCD_BUF_LINES) {
+    for (int y = y0; y < y1; y += BSP_LCD_DMA_LINES) {
         int rows = y1 - y;
-        if (rows > BSP_LCD_BUF_LINES) {
-            rows = BSP_LCD_BUF_LINES;
+        if (rows > BSP_LCD_DMA_LINES) {
+            rows = BSP_LCD_DMA_LINES;
         }
         size_t bytes = stride * (size_t)rows;
 
@@ -378,9 +381,9 @@ static void lcd_clear_gram(void)
     if (!s_panel || !s_trans_sem || !s_dma_buf) {
         return;
     }
-    memset(s_dma_buf, 0, BSP_LCD_BUF_BYTES);   /* RGB565 黑色 0x0000，字节交换后不变 */
-    for (int y = 0; y < BSP_LCD_V_RES; y += BSP_LCD_BUF_LINES) {
-        int rows = BSP_LCD_BUF_LINES;
+    memset(s_dma_buf, 0, BSP_LCD_DMA_BYTES);   /* RGB565 黑色 0x0000，字节交换后不变 */
+    for (int y = 0; y < BSP_LCD_V_RES; y += BSP_LCD_DMA_LINES) {
+        int rows = BSP_LCD_DMA_LINES;
         if (y + rows > BSP_LCD_V_RES) {
             rows = BSP_LCD_V_RES - y;
         }
@@ -434,10 +437,16 @@ static void lvgl_rounder_cb(lv_event_t *e)
 
 static void lvgl_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    s_flush_cnt++;
     lcd_send_region(area->x1, area->y1, area->x2 + 1, area->y2 + 1, px_map);
 
     /* 同步实现：lcd_send_region 返回时所有分段都已传完，可以直接放行 */
     lv_display_flush_ready(disp);
+}
+
+uint32_t bsp_lcd_flush_count(void)
+{
+    return s_flush_cnt;
 }
 
 static uint32_t lvgl_tick_cb(void)

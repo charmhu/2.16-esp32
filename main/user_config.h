@@ -26,6 +26,26 @@
 #define BSP_BOARD_NAME      "ESP32-S3-AMOLED-2.16 V1.0 (CO5300 480x480 QSPI)"
 
 /* =====================================================================
+ * 0.1 应用信息 / 版本检查（OTA 后续再做，这里只做"查版本"）
+ * ---------------------------------------------------------------------
+ * 服务器返回格式二选一（解析代码两种都兼容）：
+ *   JSON:     {"version":"1.0.1"}      ← 默认
+ *   纯文本:   1.0.1
+ * 部署好服务器后只改 APP_VERSION_URL 这一行即可。
+ * ===================================================================== */
+#define APP_FW_VERSION          "V1.0"      /* 屏幕"固件版本"显示的就是它 */
+#define APP_VERSION_URL         "http://www.thehjh.cn/firmware/version.json"
+#define APP_VERSION_TIMEOUT_MS  8000
+
+/* 设置界面：长按主界面中心多久弹出密码框，以及密码 */
+#define APP_LONGPRESS_MS        5000
+#define APP_SETTINGS_PASSWORD   "hjh123"
+
+/* WiFi：STA 模式，凭据存 NVS 的 appcfg 命名空间 */
+#define APP_WIFI_MAX_AP         12          /* 设置界面最多列出多少个热点 */
+#define APP_WIFI_CONNECT_MS     20000       /* 单次连接超时 */
+
+/* =====================================================================
  * 1. 屏（CO5300，480x480 AMOLED，QSPI）
  * ---------------------------------------------------------------------
  * AMOLED 是自发光，本板**没有背光 PWM**（与 3.49 的 LCD 不同）。
@@ -213,6 +233,13 @@
  * ===================================================================== */
 #define BSP_LCD_BUF_LINES   80
 #define BSP_LCD_BUF_BYTES   (BSP_LCD_H_RES * BSP_LCD_BUF_LINES * 2)
+
+/* 内部 RAM 的 DMA 搬运缓冲（每次 SPI 实际发送多高）。
+ * 必须足够小：链接 WiFi/HTTP 后内部 RAM 连续块只剩几十 KB，
+ * 80 行(76800 B)会分配失败导致 bsp_lcd_init 返回 ESP_ERR_NO_MEM、黑屏。
+ * 20 行 = 19200 B，只影响每次传输的切段次数，不影响 LVGL 画布大小。 */
+#define BSP_LCD_DMA_LINES   20
+#define BSP_LCD_DMA_BYTES   (BSP_LCD_H_RES * BSP_LCD_DMA_LINES * 2)
 
 /* 整帧刷新诊断开关。
  * 0 = PARTIAL 局部刷新（默认，帧率高）；

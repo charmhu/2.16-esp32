@@ -1,11 +1,16 @@
 idf_component_register(
     SRCS
         "main.c"
+        "app_ui.c"
+        "wifi_mgr.c"
         "bsp_i2c.c"
         "bsp_lcd.c"
         "bsp_touch.c"
         "selftest.c"
         "modbus_slave.c"
+        "lv_font_zh20.c"
+        "lv_font_zh24.c"
+        "lv_font_zh32.c"
     INCLUDE_DIRS "."
 )
 

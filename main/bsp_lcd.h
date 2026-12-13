@@ -30,9 +30,11 @@ void bsp_lcd_set_brightness(uint8_t percent);
 esp_err_t bsp_lcd_lvgl_init(void);
 
 lv_display_t *bsp_lcd_display(void);
-
 bool bsp_lcd_lvgl_lock(int32_t timeout_ms);
 void bsp_lcd_lvgl_unlock(void);
+
+/** 累计 LVGL flush 次数（运行期诊断：数值不再增长说明刷新停了） */
+uint32_t bsp_lcd_flush_count(void);
 
 #ifdef __cplusplus
 }
