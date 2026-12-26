@@ -27,6 +27,7 @@ static const char *TAG = "modbus";
 static QueueHandle_t s_uart_queue;
 static uint8_t s_slave_address = BSP_MODBUS_DEFAULT_ADDRESS;
 static bool s_coil0;
+static int16_t s_percentages[2];
 static modbus_rx_cb_t s_rx_cb;
 static portMUX_TYPE s_state_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -147,6 +148,14 @@ void modbus_slave_set_coil0(bool value)
     portEXIT_CRITICAL(&s_state_mux);
 }
 
+void modbus_slave_get_percentages(int16_t *left, int16_t *right)
+{
+    portENTER_CRITICAL(&s_state_mux);
+    *left = s_percentages[0];
+    *right = s_percentages[1];
+    portEXIT_CRITICAL(&s_state_mux);
+}
+
 static void send_frame(const uint8_t *frame, size_t length)
 {
     /* DE 与 #RE 短接：拉高 DE 才允许驱动总线，发完必须立刻释放。
@@ -197,7 +206,55 @@ static void process_frame(const uint8_t *request, size_t length)
     if (!broadcast && address != modbus_slave_get_address()) {
         return;
     }
-    if (broadcast && function != 0x05) {
+    if (broadcast && function != 0x05 && function != 0x06) {
+        return;
+    }
+
+    if (function == 0x03) {
+        uint16_t first = (uint16_t)((request[2] << 8) | request[3]);
+        uint16_t count = (uint16_t)((request[4] << 8) | request[5]);
+        if (count < 1 || count > 2) {
+            send_exception(address, function, MODBUS_RTU_EXCEPTION_ILLEGAL_VALUE);
+            return;
+        }
+        if (first >= 2 || count > 2 - first) {
+            send_exception(address, function, MODBUS_RTU_EXCEPTION_ILLEGAL_ADDRESS);
+            return;
+        }
+
+        int16_t left, right;
+        modbus_slave_get_percentages(&left, &right);
+        const int16_t values[2] = {left, right};
+        uint8_t response[9] = {address, function, (uint8_t)(count * 2)};
+        for (uint16_t i = 0; i < count; i++) {
+            uint16_t raw = (uint16_t)values[first + i];
+            response[3 + i * 2] = (uint8_t)(raw >> 8);
+            response[4 + i * 2] = (uint8_t)raw;
+        }
+        size_t response_length = 3 + count * 2;
+        append_crc(response, response_length);
+        send_frame(response, response_length + 2);
+        return;
+    }
+
+    if (function == 0x06) {
+        uint16_t reg = (uint16_t)((request[2] << 8) | request[3]);
+        uint16_t raw = (uint16_t)((request[4] << 8) | request[5]);
+        int32_t value = raw < 0x8000 ? (int32_t)raw : (int32_t)raw - 0x10000;
+        uint8_t exception = reg >= 2 ? MODBUS_RTU_EXCEPTION_ILLEGAL_ADDRESS :
+                            (value < -100 || value > 100) ? MODBUS_RTU_EXCEPTION_ILLEGAL_VALUE : 0;
+        if (exception) {
+            if (!broadcast) {
+                send_exception(address, function, exception);
+            }
+            return;
+        }
+        portENTER_CRITICAL(&s_state_mux);
+        s_percentages[reg] = (int16_t)value;
+        portEXIT_CRITICAL(&s_state_mux);
+        if (!broadcast) {
+            send_frame(request, length);
+        }
         return;
     }
 
@@ -437,6 +494,7 @@ esp_err_t modbus_slave_init(void)
              BSP_PIN_RS485_TX, BSP_PIN_RS485_RX, BSP_PIN_RS485_DE,
              BSP_RS485_BAUDRATE);
     ESP_LOGI(TAG, "Coil 00001: writable/readable switch state (FC01/FC05)");
+    ESP_LOGI(TAG, "Holding registers 0/1: left/right percentage (FC03/FC06)");
     ESP_LOGI(TAG, "DE(IO%d) 由 GPIO 手动控制：发送拉高、发完立即拉低", BSP_PIN_RS485_DE);
 
 #if APP_RS485_TX_PROBE

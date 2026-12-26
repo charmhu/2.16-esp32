@@ -18,11 +18,15 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "esp_log.h"
 #include "lvgl.h"
 
 #include "app_ui.h"
+#ifdef LCD216_DESKTOP
+#include "desktop.h"
+#else
+#include "esp_log.h"
 #include "bsp_lcd.h"
+#endif
 #include "modbus_slave.h"
 #include "user_config.h"
 #include "wifi_mgr.h"
@@ -30,6 +34,8 @@
 LV_FONT_DECLARE(lv_font_zh32);
 LV_FONT_DECLARE(lv_font_zh24);
 LV_FONT_DECLARE(lv_font_zh20);
+LV_FONT_DECLARE(lv_font_zh_engine);
+LV_IMAGE_DECLARE(hjh_splash);
 
 /* ---------------- 配色（与参考图一致） ---------------- */
 #define C_BG        0x000000
@@ -43,8 +49,7 @@ LV_FONT_DECLARE(lv_font_zh20);
 #define C_DIM2      0x8A929B     /* 主界面上稍亮的说明文字 */
 #define C_GREEN     0x35D07F
 #define C_RED       0xEF4444
-#define C_CAP_L     0x1B2A21     /* 左侧胶囊：偏绿的暗色 */
-#define C_CAP_R     0x1B2026     /* 右侧胶囊底色 */
+#define C_CAP       0x1B2026     /* 胶囊底色 */
 
 /* 弹窗类型 */
 enum { DLG_SETTINGS_PWD = 0, DLG_WIFI_PASS = 1 };
@@ -54,6 +59,8 @@ static lv_obj_t *s_scr_set;
 
 /* 主界面 */
 static lv_obj_t *s_main_btns[4];
+static lv_obj_t *s_percent_bar[2];
+static lv_obj_t *s_percent_label[2];
 static lv_obj_t *s_press_zone;
 static uint32_t  s_press_tick;
 static bool      s_pressing;
@@ -62,8 +69,9 @@ static bool      s_pressing;
 static lv_obj_t *s_ver_status;
 static lv_obj_t *s_addr_value;
 static lv_obj_t *s_addr_status;
-static lv_obj_t *s_digit_btn[10];
+static lv_obj_t *s_engine_btn;
 static uint8_t   s_pending_addr;
+static bool      s_engine_selected;
 static lv_obj_t *s_wifi_state;
 static lv_obj_t *s_wifi_ip;
 static lv_obj_t *s_ap_list;
@@ -140,8 +148,8 @@ static lv_obj_t *button_create(lv_obj_t *parent, lv_coord_t w, lv_coord_t h,
     return b;
 }
 
-static void capsule_create(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
-                           lv_coord_t w, lv_coord_t h, uint32_t color)
+static lv_obj_t *capsule_create(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
+                                lv_coord_t w, lv_coord_t h, uint32_t color)
 {
     lv_obj_t *c = lv_obj_create(parent);
     lv_obj_remove_style_all(c);
@@ -152,6 +160,7 @@ static void capsule_create(lv_obj_t *parent, lv_coord_t x, lv_coord_t y,
     lv_obj_set_style_radius(c, w / 2, 0);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE);
+    return c;
 }
 
 /* =====================================================================
@@ -165,8 +174,38 @@ static void main_btn_event_cb(lv_event_t *e)
     int idx = (int)(intptr_t)lv_event_get_user_data(e);
     ESP_LOGI("ui", "主界面按钮点击 idx=%d", idx);
     for (int i = 0; i < 4; i++) {
-        lv_obj_set_style_bg_color(s_main_btns[i],
-                                  lv_color_hex(i == idx ? C_BLUE : C_BTN), 0);
+        uint32_t color = i == idx ? (idx == 3 ? 0xFF0000 : C_BLUE) : C_BTN;
+        lv_obj_set_style_bg_color(s_main_btns[i], lv_color_hex(color), 0);
+    }
+}
+
+static void percentage_refresh_cb(lv_timer_t *t)
+{
+    (void)t;
+    int16_t values[2];
+    modbus_slave_get_percentages(&values[0], &values[1]);
+    for (int i = 0; i < 2; i++) {
+        int value = values[i];
+        char text[32];
+        if (value > 0) {
+            snprintf(text, sizeof(text), "前进%d%%", value);
+        } else if (value < 0) {
+            snprintf(text, sizeof(text), "后退%d%%", value);
+        } else {
+            snprintf(text, sizeof(text), "0%%");
+        }
+        label_set_if_changed(s_percent_label[i], text);
+
+        if (value == 0) {
+            lv_obj_add_flag(s_percent_bar[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        int magnitude = value > 0 ? value : -value;
+        int height = (196 * magnitude + 99) / 100;
+        lv_obj_set_size(s_percent_bar[i], 40, height);
+        lv_obj_set_pos(s_percent_bar[i], i == 0 ? 12 : 412,
+                       value > 0 ? 232 - height : 232);
+        lv_obj_remove_flag(s_percent_bar[i], LV_OBJ_FLAG_HIDDEN);
     }
 }
 
@@ -205,15 +244,19 @@ static void create_main_screen(void)
     lv_obj_remove_flag(s_scr_main, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *card = card_create(s_scr_main, 464, 464);
+    lv_obj_set_style_bg_color(card, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_border_color(card, lv_color_hex(C_BG), 0);
     lv_obj_set_style_radius(card, 44, 0);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 0);
 
     /* 左右两条竖向胶囊（40px 宽）。
      * 横向布局严格对称：12 | 胶囊40 | 12 | 按钮162 | 12 | 按钮162 | 12 | 胶囊40 | 12 = 464 */
-    capsule_create(card, 12, 36, 40, 392, C_CAP_L);
-    capsule_create(card, 412, 36, 40, 392, C_CAP_R);
-    /* 右侧胶囊上的蓝色段（参考图里的高亮刻度） */
-    capsule_create(card, 412, 170, 40, 128, C_BLUE);
+    capsule_create(card, 12, 36, 40, 392, C_CAP);
+    capsule_create(card, 412, 36, 40, 392, C_CAP);
+    s_percent_bar[0] = capsule_create(card, 12, 232, 40, 1, C_BLUE);
+    s_percent_bar[1] = capsule_create(card, 412, 232, 40, 1, C_BLUE);
+    lv_obj_add_flag(s_percent_bar[0], LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_percent_bar[1], LV_OBJ_FLAG_HIDDEN);
 
     /* 2x2 大按钮（32px 字号） */
     const lv_coord_t bw = 162, bh = 168;
@@ -229,10 +272,12 @@ static void create_main_screen(void)
     }
 
     /* 中间两行小字（32px）：与按钮左右边缘对齐，在两排按钮缝隙里居中 */
-    lv_obj_t *l1 = label_create(card, "前进四", &lv_font_zh32, C_DIM2);
-    lv_obj_set_pos(l1, 64, 220);
-    lv_obj_t *l2 = label_create(card, "后退三", &lv_font_zh32, C_DIM2);
-    lv_obj_align(l2, LV_ALIGN_TOP_RIGHT, -64, 220);
+    s_percent_label[0] = label_create(card, "0%", &lv_font_zh32, C_DIM2);
+    lv_obj_set_pos(s_percent_label[0], 64, 220);
+    s_percent_label[1] = label_create(card, "0%", &lv_font_zh32, C_DIM2);
+    lv_obj_set_width(s_percent_label[1], 162);
+    lv_obj_set_style_text_align(s_percent_label[1], LV_TEXT_ALIGN_RIGHT, 0);
+    lv_obj_set_pos(s_percent_label[1], 238, 220);
 
     /* 中心长按热区（透明，限制在两排按钮的缝隙内，避免抢按钮点击） */
     s_press_zone = lv_obj_create(card);
@@ -375,24 +420,25 @@ static void settings_back_cb(lv_event_t *e)
     lv_screen_load(s_scr_main);
 }
 
-static void digit_cb(lv_event_t *e)
+static void engine_select_cb(lv_event_t *e)
 {
-    int d = (int)(intptr_t)lv_event_get_user_data(e);
-    s_pending_addr = (uint8_t)d;
-
-    for (int i = 1; i <= 9; i++) {
-        if (s_digit_btn[i]) {
-            lv_obj_set_style_bg_color(s_digit_btn[i],
-                                      lv_color_hex(i == d ? C_BLUE : C_BTN), 0);
-        }
-    }
-    lv_label_set_text_fmt(s_addr_value, "%d", d);
-    lv_label_set_text(s_addr_status, "");
+    (void)e;
+    s_pending_addr = 2;
+    s_engine_selected = true;
+    lv_obj_set_style_bg_color(s_engine_btn, lv_color_hex(C_BLUE), 0);
+    lv_label_set_text_fmt(s_addr_value, "%u", (unsigned)s_pending_addr);
+    lv_label_set_text(s_addr_status, "未保存");
+    lv_obj_set_style_text_color(s_addr_status, lv_color_hex(C_RED), 0);
 }
 
 static void addr_save_cb(lv_event_t *e)
 {
     (void)e;
+    if (!s_engine_selected) {
+        lv_label_set_text(s_addr_status, "未保存");
+        lv_obj_set_style_text_color(s_addr_status, lv_color_hex(C_RED), 0);
+        return;
+    }
     esp_err_t err = modbus_slave_set_address(s_pending_addr);
     if (err == ESP_OK) {
         lv_label_set_text(s_addr_status, "已保存");
@@ -523,25 +569,16 @@ static void create_settings_screen(void)
     lv_obj_set_pos(t2, 28, 20);
 
     s_pending_addr = modbus_slave_get_address();
-    if (s_pending_addr < 1 || s_pending_addr > 9) {
-        s_pending_addr = 1;
-    }
+    s_engine_selected = s_pending_addr == 2;
 
     s_addr_value = label_create(c2, "", &lv_font_zh32, C_BLUE);
     lv_label_set_text_fmt(s_addr_value, "%u", (unsigned)s_pending_addr);
     lv_obj_align(s_addr_value, LV_ALIGN_TOP_RIGHT, -30, 12);
 
-    /* 9 个数字键，42x42，足够点按；文字 24px */
-    for (int d = 1; d <= 9; d++) {
-        lv_obj_t *b = button_create(c2, 42, 42, "", &lv_font_zh24,
-                                    d == s_pending_addr ? C_BLUE : C_BTN);
-        lv_obj_set_style_radius(b, 12, 0);
-        lv_obj_t *lbl = lv_obj_get_child(b, 0);
-        lv_label_set_text_fmt(lbl, "%d", d);
-        lv_obj_set_pos(b, 28 + (d - 1) * 44, 62);
-        lv_obj_add_event_cb(b, digit_cb, LV_EVENT_CLICKED, (void *)(intptr_t)d);
-        s_digit_btn[d] = b;
-    }
+    s_engine_btn = button_create(c2, 128, 52, "车钟", &lv_font_zh_engine,
+                                 s_engine_selected ? C_BLUE : C_BTN);
+    lv_obj_set_pos(s_engine_btn, 28, 62);
+    lv_obj_add_event_cb(s_engine_btn, engine_select_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *save = button_create(c2, 128, 52, "保存", &lv_font_zh24, C_BTN);
     lv_obj_set_pos(save, 292, 128);
@@ -646,6 +683,13 @@ static void settings_refresh_cb(lv_timer_t *t)
  * 初始化
  * ===================================================================== */
 
+static void splash_done_cb(lv_timer_t *timer)
+{
+    lv_obj_t *splash = lv_timer_get_user_data(timer);
+    lv_screen_load(s_scr_main);
+    lv_obj_delete_async(splash);
+}
+
 void app_ui_init(void)
 {
     create_main_screen();
@@ -653,4 +697,25 @@ void app_ui_init(void)
 
     lv_timer_create(press_timer_cb, 100, NULL);
     lv_timer_create(settings_refresh_cb, 300, NULL);
+    percentage_refresh_cb(NULL);
+    if (!lv_timer_create(percentage_refresh_cb, 200, NULL)) {
+        ESP_LOGE("ui", "Failed to start percentage refresh timer");
+    }
+
+    lv_obj_t *splash = lv_obj_create(NULL);
+    lv_obj_remove_style_all(splash);
+    lv_obj_set_style_bg_color(splash, lv_color_hex(C_BG), 0);
+    lv_obj_set_style_bg_opa(splash, LV_OPA_COVER, 0);
+    lv_obj_t *image = lv_image_create(splash);
+    lv_image_set_src(image, &hjh_splash);
+    lv_obj_center(image);
+    lv_screen_load(splash);
+    lv_timer_t *timer = lv_timer_create(splash_done_cb, 3000, splash);
+    if (timer) {
+        lv_timer_set_repeat_count(timer, 1);
+    } else {
+        ESP_LOGE("ui", "Failed to start splash timer");
+        lv_screen_load(s_scr_main);
+        lv_obj_delete_async(splash);
+    }
 }

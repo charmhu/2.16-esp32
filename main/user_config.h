@@ -15,10 +15,12 @@
  */
 #pragma once
 
+#ifndef LCD216_DESKTOP
 #include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "driver/i2c_master.h"
 #include "driver/uart.h"
+#endif
 
 /* =====================================================================
  * 0. 板卡标识
@@ -276,5 +278,5 @@
 /* =====================================================================
  * 8. 应用行为
  * ===================================================================== */
-#define APP_RUN_SELFTEST    1       /* 1 = 上电先跑纯色/灰阶/栅格自检，再进 LVGL */
+#define APP_RUN_SELFTEST    0       /* 1 = 上电先跑纯色/灰阶/栅格自检，再进 LVGL */
 #define APP_I2C_SCAN        1       /* 1 = 上电扫 I2C 总线（诊断 CST9220 / TCA9538） */
